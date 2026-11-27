@@ -13,18 +13,25 @@ if (!in_array($_SESSION['user_role'] ?? '', ['Administrador', 'Bibliotecario']))
 }
 
 // -------------------------------------------------------------
-// 1. Verificación suave de la columna responsable en transactions
+// 1. Verificación suave de columnas en transactions
 // -------------------------------------------------------------
 try {
-    $pdo->query("SELECT responsable FROM transactions LIMIT 1");
+    $pdo->query("SELECT responsable, book_titulo, book_isbn, dias_prestamo FROM transactions LIMIT 1");
 } catch (Exception $e) {
     try {
         $pdo->exec("ALTER TABLE transactions ADD COLUMN responsable VARCHAR(255) NULL AFTER curso");
     } catch (Exception $e2) {}
+    try {
+        $pdo->exec("ALTER TABLE transactions ADD COLUMN book_titulo VARCHAR(255) NULL AFTER book_id");
+        $pdo->exec("ALTER TABLE transactions ADD COLUMN book_isbn VARCHAR(50) NULL AFTER book_titulo");
+        $pdo->exec("ALTER TABLE transactions ADD COLUMN dias_prestamo INT DEFAULT 7 AFTER fecha_devolucion_esperada");
+        $pdo->exec("ALTER TABLE transactions MODIFY COLUMN accion VARCHAR(50) NOT NULL");
+        $pdo->exec("ALTER TABLE transactions MODIFY COLUMN book_id INT NULL");
+    } catch (Exception $e3) {}
 }
 
 // -------------------------------------------------------------
-// 2. Procesar Préstamo con Límite de 1 Semana (7 Días)
+// 2. Procesar Préstamo con Duración Editable y Validación de Préstamo Activo
 // -------------------------------------------------------------
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['issue_book'])) {
     $lector_nombre = trim($_POST['lector_nombre'] ?? '');
@@ -35,9 +42,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['issue_book'])) {
     $librarian_id = $_SESSION['user_id'];
     $librarian_nombre = $_SESSION['user_name'] ?? 'Personal';
     
-    // Fecha límite por defecto: 1 semana a partir de hoy (7 días)
-    $fecha_devolucion_esperada = date('Y-m-d', strtotime('+7 days'));
+    // Plazo de préstamo en días (editable, por defecto 7 días / 1 semana)
+    $dias_prestamo = isset($_POST['dias_prestamo']) ? max(1, min(90, (int)$_POST['dias_prestamo'])) : 7;
+    $fecha_devolucion_esperada = date('Y-m-d', strtotime("+{$dias_prestamo} days"));
     
+    // Regla de negocio: Verificar si el lector ya tiene un préstamo activo sin devolver
+    if ($lector_nombre !== '') {
+        $stmt_check_lector = $pdo->prepare("
+            SELECT t.id, COALESCE(b.titulo, t.book_titulo) as titulo, t.fecha_hora, t.fecha_devolucion_esperada, t.lector_nombre
+            FROM transactions t
+            LEFT JOIN books b ON t.book_id = b.id
+            WHERE (
+                (:doc != '' AND t.lector_documento = :doc) 
+                OR (LOWER(TRIM(t.lector_nombre)) = LOWER(TRIM(:nom)))
+            )
+            AND t.accion = 'Prestamo'
+            AND t.fecha_devolucion_real IS NULL
+            AND (b.estado = 'Prestado' OR b.estado IS NULL)
+            LIMIT 1
+        ");
+        $stmt_check_lector->execute([
+            ':doc' => $lector_documento,
+            ':nom' => $lector_nombre
+        ]);
+        $prestamo_activo = $stmt_check_lector->fetch(PDO::FETCH_ASSOC);
+
+        if ($prestamo_activo) {
+            $tit_libro = !empty($prestamo_activo['titulo']) ? "'{$prestamo_activo['titulo']}'" : "un ejemplar";
+            $_SESSION['error_msg'] = "El lector '{$lector_nombre}' ya posee un préstamo activo pendiente de devolución ({$tit_libro}). Debe devolver dicho ejemplar antes de retirar otro libro.";
+            header('Location: issue_books.php');
+            exit;
+        }
+    }
+
     // Recolectar libros solicitados
     $libros_pedidos = [];
     if (!empty($_POST['selected_books']) && is_array($_POST['selected_books'])) {
@@ -118,12 +155,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['issue_book'])) {
 
                 // Registrar transacción y actualizar estado a Prestado para cada copia
                 foreach ($ids_a_prestar as $bid) {
+                    $stmt_info = $pdo->prepare("SELECT titulo, isbn FROM books WHERE id = ?");
+                    $stmt_info->execute([$bid]);
+                    $bk_row = $stmt_info->fetch(PDO::FETCH_ASSOC);
+                    $bk_titulo = $bk_row['titulo'] ?? $libro_base['titulo'];
+                    $bk_isbn = $bk_row['isbn'] ?? null;
+
                     $stmt_trans = $pdo->prepare("
-                        INSERT INTO transactions (book_id, user_id, lector_nombre, lector_documento, turno, curso, responsable, librarian_id, librarian_nombre, accion, fecha_devolucion_esperada) 
-                        VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, 'Prestamo', ?)
+                        INSERT INTO transactions (book_id, book_titulo, book_isbn, user_id, lector_nombre, lector_documento, turno, curso, responsable, librarian_id, librarian_nombre, accion, fecha_devolucion_esperada, dias_prestamo) 
+                        VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'Prestamo', ?, ?)
                     ");
                     $stmt_trans->execute([
                         $bid, 
+                        $bk_titulo,
+                        $bk_isbn,
                         $lector_nombre, 
                         $lector_documento, 
                         $turno, 
@@ -131,7 +176,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['issue_book'])) {
                         $responsable ?: null, 
                         $librarian_id,
                         $librarian_nombre,
-                        $fecha_devolucion_esperada
+                        $fecha_devolucion_esperada,
+                        $dias_prestamo
                     ]);
 
                     $stmt_bk_upd = $pdo->prepare("UPDATE books SET estado = 'Prestado' WHERE id = ?");
@@ -144,7 +190,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['issue_book'])) {
             $pdo->commit();
 
             $info_resp = !empty($responsable) ? " (Responsable: {$responsable})" : "";
-            $_SESSION['success_msg'] = "Préstamo registrado exitosamente: {$prestados_count} ejemplar(es) a {$lector_nombre}{$info_resp}. Fecha límite: " . date('d/m/Y', strtotime($fecha_devolucion_esperada)) . " (1 semana).";
+            $txt_dias = ($dias_prestamo === 1) ? "1 día" : (($dias_prestamo === 7) ? "1 semana (7 días)" : "{$dias_prestamo} días");
+            $_SESSION['success_msg'] = "Préstamo registrado exitosamente: {$prestados_count} ejemplar(es) a {$lector_nombre}{$info_resp}. Plazo: {$txt_dias} (Fecha límite: " . date('d/m/Y', strtotime($fecha_devolucion_esperada)) . ").";
         } catch (Exception $e) {
             if ($pdo->inTransaction()) {
                 $pdo->rollBack();
@@ -157,7 +204,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['issue_book'])) {
 }
 
 // -------------------------------------------------------------
-// 2. Procesar Renovación (Extiende el Límite por 1 Semana Más)
+// 2. Procesar Renovación (Extiende el Límite por el Plazo Indicado o el Original)
 // -------------------------------------------------------------
 if (isset($_GET['renew_book'])) {
     $book_id = (int)$_GET['renew_book'];
@@ -174,7 +221,7 @@ if (isset($_GET['renew_book'])) {
 
         // Obtener el préstamo activo actual
         $stmt_user = $pdo->prepare("
-            SELECT id, fecha_devolucion_esperada, lector_nombre 
+            SELECT id, fecha_devolucion_esperada, lector_nombre, dias_prestamo 
             FROM transactions 
             WHERE book_id = ? AND accion = 'Prestamo' 
             ORDER BY id DESC LIMIT 1
@@ -183,19 +230,23 @@ if (isset($_GET['renew_book'])) {
         $last_trans = $stmt_user->fetch(PDO::FETCH_ASSOC);
         
         if ($last_trans) {
-            // Calcular nueva fecha: 7 días a partir de hoy (o de la fecha límite actual si aún está vigente)
+            // Días a renovar: toma parámetro GET 'days' si existe, o el valor original del préstamo, o 7 por defecto
+            $dias_renovar = isset($_GET['days']) ? max(1, min(90, (int)$_GET['days'])) : max(1, (int)($last_trans['dias_prestamo'] ?? 7));
+            
+            // Calcular nueva fecha: $dias_renovar a partir de hoy (o de la fecha límite actual si aún está vigente)
             $hoy = date('Y-m-d');
             $fecha_base = (!empty($last_trans['fecha_devolucion_esperada']) && $last_trans['fecha_devolucion_esperada'] > $hoy)
                 ? strtotime($last_trans['fecha_devolucion_esperada'])
                 : time();
             
-            $nueva_fecha_esperada = date('Y-m-d', strtotime('+7 days', $fecha_base));
+            $nueva_fecha_esperada = date('Y-m-d', strtotime("+{$dias_renovar} days", $fecha_base));
             
-            $stmt_renew = $pdo->prepare("UPDATE transactions SET fecha_devolucion_esperada = ? WHERE id = ?");
-            $stmt_renew->execute([$nueva_fecha_esperada, $last_trans['id']]);
+            $stmt_renew = $pdo->prepare("UPDATE transactions SET fecha_devolucion_esperada = ?, dias_prestamo = ? WHERE id = ?");
+            $stmt_renew->execute([$nueva_fecha_esperada, $dias_renovar, $last_trans['id']]);
             
             $pdo->commit();
-            $_SESSION['success_msg'] = "Préstamo renovado con éxito por 1 semana adicional. Nueva fecha límite: " . date('d/m/Y', strtotime($nueva_fecha_esperada)) . ".";
+            $txt_dias_renov = ($dias_renovar === 1) ? "1 día adicional" : (($dias_renovar === 7) ? "1 semana adicional" : "{$dias_renovar} días adicionales");
+            $_SESSION['success_msg'] = "Préstamo renovado con éxito por {$txt_dias_renov} para {$last_trans['lector_nombre']}. Nueva fecha límite: " . date('d/m/Y', strtotime($nueva_fecha_esperada)) . ".";
         } else {
             if ($pdo->inTransaction()) $pdo->rollBack();
             $_SESSION['error_msg'] = "No se encontró un préstamo activo para renovar.";
@@ -228,15 +279,20 @@ if (isset($_GET['return_book'])) {
             throw new Exception("El libro ya se encuentra disponible o no está registrado como prestado.");
         }
 
-        // Encontrar quién tenía el libro y recuperar turno, curso y responsable
-        $stmt_user = $pdo->prepare("SELECT id, user_id, lector_nombre, lector_documento, turno, curso, responsable FROM transactions WHERE book_id = ? AND accion = 'Prestamo' ORDER BY id DESC LIMIT 1");
+        // Encontrar quién tenía el libro y recuperar turno, curso, responsable, etc.
+        $stmt_user = $pdo->prepare("SELECT id, user_id, lector_nombre, lector_documento, turno, curso, responsable, book_isbn FROM transactions WHERE book_id = ? AND accion = 'Prestamo' ORDER BY id DESC LIMIT 1");
         $stmt_user->execute([$book_id]);
         $last_trans = $stmt_user->fetch(PDO::FETCH_ASSOC);
         
         // Registrar devolución con fecha_devolucion_real
-        $stmt = $pdo->prepare("INSERT INTO transactions (book_id, user_id, lector_nombre, lector_documento, turno, curso, responsable, librarian_id, librarian_nombre, accion, fecha_devolucion_real) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Devolucion', NOW())");
+        $stmt = $pdo->prepare("
+            INSERT INTO transactions (book_id, book_titulo, book_isbn, user_id, lector_nombre, lector_documento, turno, curso, responsable, librarian_id, librarian_nombre, accion, fecha_devolucion_real) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Devolucion', NOW())
+        ");
         $stmt->execute([
             $book_id, 
+            $bk['titulo'] ?? null,
+            $last_trans['book_isbn'] ?? null,
             $last_trans['user_id'] ?? null, 
             $last_trans['lector_nombre'] ?? null, 
             $last_trans['lector_documento'] ?? null, 
@@ -278,24 +334,26 @@ $query = "
            a.name as autor,
            COALESCE(t.lector_nombre, u.nombre) as lector, 
            t.lector_documento, t.turno, t.curso, t.responsable, t.fecha_hora,
-           t.fecha_devolucion_esperada
+           t.fecha_devolucion_esperada, t.dias_prestamo
     FROM transactions t
     JOIN books b ON t.book_id = b.id
     LEFT JOIN authors a ON b.author_id = a.id
     LEFT JOIN users u ON t.user_id = u.id
     WHERE t.id IN (
-        SELECT MAX(id) FROM transactions GROUP BY book_id
+        SELECT MAX(id) FROM transactions WHERE accion = 'Prestamo' GROUP BY book_id
     ) AND t.accion = 'Prestamo' AND b.estado = 'Prestado'
     ORDER BY t.fecha_hora DESC
 ";
 $prestamos = $pdo->query($query)->fetchAll();
 
-// Obtener historial completo de logs / transacciones (hasta 250 registros más recientes)
+// Obtener historial completo de logs / transacciones (hasta 500 registros más recientes)
 $query_logs = "
-    SELECT t.id, t.accion, t.fecha_hora, t.fecha_devolucion_esperada, t.fecha_devolucion_real,
+    SELECT t.id, t.accion, t.fecha_hora, t.fecha_devolucion_esperada, t.fecha_devolucion_real, t.dias_prestamo,
            COALESCE(t.lector_nombre, u.nombre, 'No especificado') as lector,
            t.lector_documento, t.turno, t.curso, t.responsable,
-           b.id as book_id, b.titulo, b.isbn,
+           COALESCE(b.id, t.book_id) as book_id,
+           COALESCE(b.titulo, t.book_titulo, '[Libro no disponible]') as titulo,
+           COALESCE(b.isbn, t.book_isbn, 'S/N') as isbn,
            a.name as autor,
            COALESCE(lib.nombre, t.librarian_nombre, 'Personal anterior') as bibliotecario
     FROM transactions t
@@ -304,7 +362,7 @@ $query_logs = "
     LEFT JOIN users u ON t.user_id = u.id
     LEFT JOIN users lib ON t.librarian_id = lib.id
     ORDER BY t.fecha_hora DESC, t.id DESC
-    LIMIT 250
+    LIMIT 500
 ";
 $logs_movimientos = $pdo->query($query_logs)->fetchAll();
 ?>
@@ -333,7 +391,7 @@ $logs_movimientos = $pdo->query($query_logs)->fetchAll();
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: middle;">
                 <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
             </svg>
-            Plazo de préstamo: <strong>1 semana</strong> (renovable).
+            Plazo de préstamo configurable (por defecto 1 semana / 7 días, o 1, 2 días, etc.).
         </p>
 
         <form method="POST" id="formIssueBook">
@@ -387,9 +445,27 @@ $logs_movimientos = $pdo->query($query_logs)->fetchAll();
                 </div>
             </div>
 
+            <!-- Selector de Plazo de Préstamo (Editable) -->
+            <div class="form-group" style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 12px 14px; border-radius: 6px; margin-top: 12px;">
+                <label style="font-weight: 600; color: #1e293b; display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+                    <span>Plazo de Préstamo (Días) *</span>
+                    <span id="labelDiasTexto" style="font-size: 0.85rem; color: #0288d1; font-weight: 600;">7 días (1 semana)</span>
+                </label>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <input type="number" id="inputDiasPrestamo" name="dias_prestamo" min="1" max="90" value="7" class="form-control" style="max-width: 90px; font-weight: bold; text-align: center;" required oninput="updateDiasLabel(this.value)">
+                    <span style="font-size: 0.85rem; color: #64748b;">días corridos</span>
+                </div>
+                <div style="display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap;">
+                    <button type="button" class="btn-dias-preset" style="padding: 3px 8px; font-size: 0.78rem; background: #e2e8f0; color: #334155; border: 1px solid #cbd5e1; border-radius: 4px; cursor: pointer;" onclick="setDiasPrestamo(1, this)">1 día</button>
+                    <button type="button" class="btn-dias-preset" style="padding: 3px 8px; font-size: 0.78rem; background: #e2e8f0; color: #334155; border: 1px solid #cbd5e1; border-radius: 4px; cursor: pointer;" onclick="setDiasPrestamo(2, this)">2 días</button>
+                    <button type="button" class="btn-dias-preset active-preset" style="padding: 3px 8px; font-size: 0.78rem; background: #0288d1; color: white; border: 1px solid #0288d1; border-radius: 4px; cursor: pointer; font-weight: 600;" onclick="setDiasPrestamo(7, this)">7 días (1 sem)</button>
+                    <button type="button" class="btn-dias-preset" style="padding: 3px 8px; font-size: 0.78rem; background: #e2e8f0; color: #334155; border: 1px solid #cbd5e1; border-radius: 4px; cursor: pointer;" onclick="setDiasPrestamo(14, this)">14 días</button>
+                </div>
+            </div>
+
             <div style="margin-top: 15px;">
                 <button type="submit" name="issue_book" id="btnSubmitLoan" class="btn btn-primary" style="padding: 10px 24px;">
-                    Registrar Préstamo (<span id="btnTxtCant">0 libros</span> - 1 Semana)
+                    Registrar Préstamo (<span id="btnTxtCant">0 libros</span> - <span id="btnTxtDias">7 días</span>)
                 </button>
             </div>
         </form>
@@ -412,7 +488,7 @@ $logs_movimientos = $pdo->query($query_logs)->fetchAll();
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
                 <div>
                     <h3 style="margin: 0;">Libros Actualmente Prestados (<?php echo count($prestamos); ?>)</h3>
-                    <small style="color: #666;">Plazo de renovación estándar: <strong>1 semana</strong></small>
+                    <small style="color: #666;">Renovable por el plazo convenido o personalizado</small>
                 </div>
                 <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                     <div style="display: inline-flex; background: #e2e8f0; border-radius: 6px; padding: 2px;">
@@ -441,11 +517,11 @@ $logs_movimientos = $pdo->query($query_logs)->fetchAll();
                 <tbody>
                     <?php foreach ($prestamos as $p): ?>
                     <?php 
-                        // Calcular vencimiento: si no está definido en BD, calcular 7 días desde fecha_hora
+                        $dias_prestamo_item = max(1, (int)($p['dias_prestamo'] ?? 7));
                         $fecha_prestamo = !empty($p['fecha_hora']) ? $p['fecha_hora'] : date('Y-m-d');
                         $fecha_limite = !empty($p['fecha_devolucion_esperada']) 
                             ? $p['fecha_devolucion_esperada'] 
-                            : date('Y-m-d', strtotime('+7 days', strtotime($fecha_prestamo)));
+                            : date('Y-m-d', strtotime("+{$dias_prestamo_item} days", strtotime($fecha_prestamo)));
                         
                         $hoy_ts = strtotime(date('Y-m-d'));
                         $limite_ts = strtotime($fecha_limite);
@@ -480,7 +556,8 @@ $logs_movimientos = $pdo->query($query_logs)->fetchAll();
                             <span class="status-badge" style="background: #0288d1; font-size: 0.75rem; padding: 2px 6px;"><?php echo htmlspecialchars($p['turno'] ?? '-'); ?></span>
                         </td>
                         <td style="white-space: nowrap;">
-                            <strong style="font-size: 0.9rem;"><?php echo date('d/m/Y', $limite_ts); ?></strong><br>
+                            <strong style="font-size: 0.9rem;"><?php echo date('d/m/Y', $limite_ts); ?></strong>
+                            <small style="color: #64748b; display: block;">(Plazo: <?php echo $dias_prestamo_item; ?>d)</small>
                             <?php if ($dias_restantes < 0): ?>
                                 <span class="status-badge" style="background-color: #d32f2f; color: white; font-weight: bold;">
                                     <span class="pulse-dot-danger"></span>Vencido (<?php echo abs($dias_restantes); ?>d)
@@ -500,13 +577,13 @@ $logs_movimientos = $pdo->query($query_logs)->fetchAll();
                             <?php endif; ?>
                         </td>
                         <td style="white-space: nowrap; text-align: center;">
-                            <a href="issue_books.php?renew_book=<?php echo $p['book_id']; ?>" 
+                            <button type="button" 
                                class="btn" 
-                               style="background-color: #0288d1; color: white; padding: 6px 12px; font-size: 0.82rem; margin-right: 5px; display: inline-block; text-decoration: none; border-radius: 4px;" 
-                               onclick="return confirm('¿Renovar préstamo por 1 semana más para: <?php echo addslashes($p['lector']); ?>?');"
-                               title="Extiende la fecha límite de devolución por 7 días">
-                                Renovar (+7d)
-                            </a>
+                               style="background-color: #0288d1; color: white; padding: 6px 12px; font-size: 0.82rem; margin-right: 5px; display: inline-block; border-radius: 4px; border: none; cursor: pointer;" 
+                               onclick="confirmarRenovacion(<?php echo $p['book_id']; ?>, '<?php echo addslashes($p['lector']); ?>', <?php echo $dias_prestamo_item; ?>)"
+                               title="Extiende la fecha límite de devolución">
+                                Renovar (+<?php echo $dias_prestamo_item; ?>d)
+                            </button>
                             <a href="issue_books.php?return_book=<?php echo $p['book_id']; ?>" 
                                class="btn" 
                                style="background-color: #2e7d32; color: white; padding: 6px 12px; font-size: 0.82rem; display: inline-block; text-decoration: none; border-radius: 4px;" 
@@ -526,12 +603,42 @@ $logs_movimientos = $pdo->query($query_logs)->fetchAll();
 
         <!-- Pestaña 2: Logs / Historial de Movimientos -->
         <div id="paneLogs" style="display: none;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
-                <h3>Registro de Auditoría y Movimientos</h3>
-                <span style="font-size: 0.85rem; color: #555;">Mostrando los últimos <strong><?php echo count($logs_movimientos); ?></strong> movimientos</span>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+                <div>
+                    <h3 style="margin: 0;">Registro de Auditoría y Movimientos</h3>
+                    <small style="color: #666;">Historial de préstamos, devoluciones y ciclo de vida de libros (altas, modificaciones y bajas)</small>
+                </div>
             </div>
+
+            <!-- Buscador y Filtros Avanzados de Registros -->
+            <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; margin-bottom: 14px;">
+                <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px;">
+                    <div style="flex: 1; min-width: 250px; position: relative;">
+                        <input type="text" id="logSearchInput" class="form-control" placeholder="Buscar por libro, autor, Nº inventario, lector, operador o acción..." oninput="filtrarLogs()" autocomplete="off" style="padding-left: 36px;">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2" style="position: absolute; left: 12px; top: 50%; transform: translateY(-50%);">
+                            <circle cx="11" cy="11" r="8"></circle>
+                            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                        </svg>
+                    </div>
+                    <button type="button" class="btn" style="background: #64748b; color: white; font-size: 0.82rem; padding: 8px 14px; border: none; border-radius: 4px; cursor: pointer;" onclick="limpiarFiltrosLogs()">Limpiar</button>
+                </div>
+                <!-- Filtros rápidos por tipo de acción -->
+                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                    <span style="font-size: 0.8rem; font-weight: 600; color: #475569; margin-right: 4px;">Filtrar por:</span>
+                    <button type="button" class="btn-log-filter active-filter" data-filter="all" style="padding: 4px 10px; font-size: 0.8rem; background: #0288d1; color: white; border: 1px solid #0288d1; border-radius: 4px; cursor: pointer; font-weight: 600;" onclick="setLogActionFilter('all', this)">Todos</button>
+                    <button type="button" class="btn-log-filter" data-filter="Prestamo" style="padding: 4px 10px; font-size: 0.8rem; background: #e2e8f0; color: #475569; border: 1px solid #cbd5e1; border-radius: 4px; cursor: pointer;" onclick="setLogActionFilter('Prestamo', this)">Préstamos</button>
+                    <button type="button" class="btn-log-filter" data-filter="Devolucion" style="padding: 4px 10px; font-size: 0.8rem; background: #e2e8f0; color: #475569; border: 1px solid #cbd5e1; border-radius: 4px; cursor: pointer;" onclick="setLogActionFilter('Devolucion', this)">Devoluciones</button>
+                    <button type="button" class="btn-log-filter" data-filter="Alta Libro" style="padding: 4px 10px; font-size: 0.8rem; background: #e2e8f0; color: #475569; border: 1px solid #cbd5e1; border-radius: 4px; cursor: pointer;" onclick="setLogActionFilter('Alta Libro', this)">Libros Agregados</button>
+                    <button type="button" class="btn-log-filter" data-filter="Edicion Libro" style="padding: 4px 10px; font-size: 0.8rem; background: #e2e8f0; color: #475569; border: 1px solid #cbd5e1; border-radius: 4px; cursor: pointer;" onclick="setLogActionFilter('Edicion Libro', this)">Libros Editados</button>
+                    <button type="button" class="btn-log-filter" data-filter="Baja Libro" style="padding: 4px 10px; font-size: 0.8rem; background: #e2e8f0; color: #475569; border: 1px solid #cbd5e1; border-radius: 4px; cursor: pointer;" onclick="setLogActionFilter('Baja Libro', this)">Libros Eliminados</button>
+                    <span id="logFilterCounter" style="margin-left: auto; font-size: 0.82rem; color: #64748b; font-weight: 500;">
+                        Mostrando <strong id="logVisibleCount"><?php echo count($logs_movimientos); ?></strong> de <?php echo count($logs_movimientos); ?> registros
+                    </span>
+                </div>
+            </div>
+
             <div class="table-responsive table-scroll-5">
-            <table class="data-table">
+            <table class="data-table" id="tablaLogsMovimientos">
                 <thead>
                     <tr>
                         <th>Fecha / Hora</th>
@@ -540,13 +647,13 @@ $logs_movimientos = $pdo->query($query_logs)->fetchAll();
                         <th>Libro</th>
                         <th>Alumno / Lector</th>
                         <th>Curso / Turno</th>
-                        <th>Detalle Plazo / Devolución</th>
+                        <th>Detalle / Plazo</th>
                         <th>Registrado Por</th>
                     </tr>
                 </thead>
                 <tbody>
                     <?php foreach ($logs_movimientos as $log): ?>
-                    <tr>
+                    <tr class="row-log" data-accion="<?php echo htmlspecialchars($log['accion']); ?>">
                         <td style="white-space: nowrap; font-size: 0.82rem; color: #555;">
                             <?php echo date('d/m/Y', strtotime($log['fecha_hora'])); ?><br>
                             <small style="color: #888;"><?php echo date('H:i', strtotime($log['fecha_hora'])); ?> hs</small>
@@ -556,6 +663,12 @@ $logs_movimientos = $pdo->query($query_logs)->fetchAll();
                                 <span class="status-badge" style="background-color: #0288d1; color: white;">Préstamo</span>
                             <?php elseif ($log['accion'] === 'Devolucion'): ?>
                                 <span class="status-badge" style="background-color: #2e7d32; color: white;">Devuelto</span>
+                            <?php elseif ($log['accion'] === 'Alta Libro'): ?>
+                                <span class="status-badge" style="background-color: #059669; color: white;">Libro Agregado</span>
+                            <?php elseif ($log['accion'] === 'Edicion Libro'): ?>
+                                <span class="status-badge" style="background-color: #d97706; color: white;">Libro Editado</span>
+                            <?php elseif ($log['accion'] === 'Baja Libro'): ?>
+                                <span class="status-badge" style="background-color: #dc2626; color: white;">Libro Eliminado</span>
                             <?php else: ?>
                                 <span class="status-badge" style="background-color: #64748b; color: white;"><?php echo htmlspecialchars($log['accion']); ?></span>
                             <?php endif; ?>
@@ -568,20 +681,28 @@ $logs_movimientos = $pdo->query($query_logs)->fetchAll();
                             <?php endif; ?>
                         </td>
                         <td>
-                            <strong><?php echo htmlspecialchars($log['lector']); ?></strong>
-                            <?php if (!empty($log['lector_documento'])): ?>
-                                <small style="display:block; font-size: 0.75rem; color:#777;">DNI: <?php echo htmlspecialchars($log['lector_documento']); ?></small>
-                            <?php endif; ?>
-                            <?php if (!empty($log['responsable'])): ?>
-                                <small style="display:inline-block; font-size: 0.76rem; color:#0288d1; background:#e0f2fe; padding:1px 6px; border-radius:3px; margin-top:3px;">
-                                    <strong>Resp:</strong> <?php echo htmlspecialchars($log['responsable']); ?>
-                                </small>
+                            <?php if (in_array($log['accion'], ['Alta Libro', 'Edicion Libro', 'Baja Libro'])): ?>
+                                <span style="color: #94a3b8; font-style: italic; font-size: 0.85rem;">Gestión de Catálogo</span>
+                            <?php else: ?>
+                                <strong><?php echo htmlspecialchars($log['lector']); ?></strong>
+                                <?php if (!empty($log['lector_documento'])): ?>
+                                    <small style="display:block; font-size: 0.75rem; color:#777;">DNI: <?php echo htmlspecialchars($log['lector_documento']); ?></small>
+                                <?php endif; ?>
+                                <?php if (!empty($log['responsable'])): ?>
+                                    <small style="display:inline-block; font-size: 0.76rem; color:#0288d1; background:#e0f2fe; padding:1px 6px; border-radius:3px; margin-top:3px;">
+                                        <strong>Resp:</strong> <?php echo htmlspecialchars($log['responsable']); ?>
+                                    </small>
+                                <?php endif; ?>
                             <?php endif; ?>
                         </td>
                         <td>
-                            <span><?php echo htmlspecialchars($log['curso'] ?? '-'); ?></span><br>
-                            <?php if (!empty($log['turno'])): ?>
-                                <span class="status-badge" style="background: #e2e8f0; color: #334155; font-size: 0.75rem; padding: 1px 5px;"><?php echo htmlspecialchars($log['turno']); ?></span>
+                            <?php if (in_array($log['accion'], ['Alta Libro', 'Edicion Libro', 'Baja Libro'])): ?>
+                                <span style="color: #94a3b8;">-</span>
+                            <?php else: ?>
+                                <span><?php echo htmlspecialchars($log['curso'] ?? '-'); ?></span><br>
+                                <?php if (!empty($log['turno'])): ?>
+                                    <span class="status-badge" style="background: #e2e8f0; color: #334155; font-size: 0.75rem; padding: 1px 5px;"><?php echo htmlspecialchars($log['turno']); ?></span>
+                                <?php endif; ?>
                             <?php endif; ?>
                         </td>
                         <td style="font-size: 0.82rem; white-space: nowrap;">
@@ -589,10 +710,19 @@ $logs_movimientos = $pdo->query($query_logs)->fetchAll();
                                 <span style="color: #2e7d32; font-weight: 600;">
                                     Entregado: <?php echo !empty($log['fecha_devolucion_real']) ? date('d/m/Y H:i', strtotime($log['fecha_devolucion_real'])) : date('d/m/Y', strtotime($log['fecha_hora'])); ?>
                                 </span>
-                            <?php elseif (!empty($log['fecha_devolucion_esperada'])): ?>
-                                <span style="color: #64748b;">
-                                    Límite: <?php echo date('d/m/Y', strtotime($log['fecha_devolucion_esperada'])); ?>
+                            <?php elseif ($log['accion'] === 'Prestamo'): ?>
+                                <span style="color: #0288d1; font-weight: 500;">
+                                    Límite: <?php echo !empty($log['fecha_devolucion_esperada']) ? date('d/m/Y', strtotime($log['fecha_devolucion_esperada'])) : '-'; ?>
+                                    <?php if (!empty($log['dias_prestamo'])): ?>
+                                        <small style="color: #64748b;">(<?php echo (int)$log['dias_prestamo']; ?>d)</small>
+                                    <?php endif; ?>
                                 </span>
+                            <?php elseif ($log['accion'] === 'Alta Libro'): ?>
+                                <span style="color: #059669; font-size: 0.82rem; font-weight: 500;">Nuevo ingreso al catálogo</span>
+                            <?php elseif ($log['accion'] === 'Edicion Libro'): ?>
+                                <span style="color: #d97706; font-size: 0.82rem; font-weight: 500;">Ficha modificada</span>
+                            <?php elseif ($log['accion'] === 'Baja Libro'): ?>
+                                <span style="color: #dc2626; font-size: 0.82rem; font-weight: 500;">Ejemplar retirado</span>
                             <?php else: ?>
                                 <span style="color: #94a3b8;">-</span>
                             <?php endif; ?>
@@ -603,7 +733,7 @@ $logs_movimientos = $pdo->query($query_logs)->fetchAll();
                     </tr>
                     <?php endforeach; ?>
                     <?php if (empty($logs_movimientos)): ?>
-                    <tr>
+                    <tr id="noLogsRow">
                         <td colspan="8" style="text-align: center; padding: 25px; color: #666;">No hay movimientos registrados en el historial de logs.</td>
                     </tr>
                     <?php endif; ?>
@@ -938,6 +1068,121 @@ function filterTurnoTable(turnoDeseado, clickedBtn) {
         clickedBtn.style.background = '#0288d1';
         clickedBtn.style.color = '#ffffff';
     }
+}
+
+// Control del plazo de préstamo editable (Días)
+function setDiasPrestamo(dias, btn) {
+    var input = document.getElementById('inputDiasPrestamo');
+    if (input) {
+        input.value = dias;
+        updateDiasLabel(dias);
+    }
+    var btns = document.querySelectorAll('.btn-dias-preset');
+    for (var i = 0; i < btns.length; i++) {
+        btns[i].style.background = '#e2e8f0';
+        btns[i].style.color = '#334155';
+        btns[i].style.borderColor = '#cbd5e1';
+        btns[i].style.fontWeight = 'normal';
+    }
+    if (btn) {
+        btn.style.background = '#0288d1';
+        btn.style.color = '#ffffff';
+        btn.style.borderColor = '#0288d1';
+        btn.style.fontWeight = '600';
+    }
+}
+
+function updateDiasLabel(val) {
+    var dias = parseInt(val, 10);
+    var label = document.getElementById('labelDiasTexto');
+    var btnDias = document.getElementById('btnTxtDias');
+    var texto = '';
+    if (isNaN(dias) || dias < 1) {
+        texto = 'Plazo inválido';
+    } else if (dias === 1) {
+        texto = '1 día (Express)';
+    } else if (dias === 7) {
+        texto = '7 días (1 semana)';
+    } else if (dias === 14) {
+        texto = '14 días (2 semanas)';
+    } else {
+        texto = dias + ' días';
+    }
+    if (label) label.textContent = texto;
+    if (btnDias) btnDias.textContent = (isNaN(dias) || dias < 1) ? '7 días' : (dias + (dias === 1 ? ' día' : ' días'));
+}
+
+// Diálogo interactivo de renovación con plazo editable
+function confirmarRenovacion(bookId, lector, diasOrig) {
+    var promptMsg = "¿Por cuántos días deseas renovar el préstamo de '" + lector + "'?\n\n(Ingresa la cantidad de días adicionales. Por defecto: " + diasOrig + " días):";
+    var val = prompt(promptMsg, diasOrig);
+    if (val !== null) {
+        var dias = parseInt(val, 10);
+        if (isNaN(dias) || dias < 1) {
+            dias = diasOrig;
+        }
+        window.location.href = "issue_books.php?renew_book=" + bookId + "&days=" + dias;
+    }
+}
+
+// -------------------------------------------------------------
+// Buscador y Filtros en Tiempo Real para la Pestaña de Logs
+// -------------------------------------------------------------
+var currentLogActionFilter = 'all';
+
+function setLogActionFilter(action, btn) {
+    currentLogActionFilter = action;
+    var btns = document.querySelectorAll('.btn-log-filter');
+    for (var i = 0; i < btns.length; i++) {
+        btns[i].style.background = '#e2e8f0';
+        btns[i].style.color = '#475569';
+        btns[i].style.borderColor = '#cbd5e1';
+        btns[i].style.fontWeight = 'normal';
+    }
+    if (btn) {
+        btn.style.background = '#0288d1';
+        btn.style.color = '#ffffff';
+        btn.style.borderColor = '#0288d1';
+        btn.style.fontWeight = '600';
+    }
+    filtrarLogs();
+}
+
+function filtrarLogs() {
+    var searchInput = document.getElementById('logSearchInput');
+    var query = searchInput ? (searchInput.value || '').toLowerCase().replace(/^\s+|\s+$/g, '') : '';
+    var rows = document.querySelectorAll('.row-log');
+    var visibleCount = 0;
+
+    for (var i = 0; i < rows.length; i++) {
+        var row = rows[i];
+        var rowAction = row.getAttribute('data-accion') || '';
+        var rowText = (row.textContent || row.innerText || '').toLowerCase();
+
+        var matchAction = (currentLogActionFilter === 'all' || rowAction === currentLogActionFilter);
+        var matchText = (!query || rowText.indexOf(query) !== -1);
+
+        if (matchAction && matchText) {
+            row.style.display = '';
+            visibleCount++;
+        } else {
+            row.style.display = 'none';
+        }
+    }
+
+    var countElem = document.getElementById('logVisibleCount');
+    if (countElem) {
+        countElem.textContent = visibleCount;
+    }
+}
+
+function limpiarFiltrosLogs() {
+    var input = document.getElementById('logSearchInput');
+    if (input) {
+        input.value = '';
+    }
+    var allBtn = document.querySelector('.btn-log-filter[data-filter="all"]');
+    setLogActionFilter('all', allBtn);
 }
 </script>
 

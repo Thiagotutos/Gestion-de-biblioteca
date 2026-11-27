@@ -142,6 +142,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt = $pdo->prepare("UPDATE books SET titulo=?, author_id=?, isbn=?, signatura=?, isbn_editorial=?, publisher_id=?, lugar_editorial=?, fecha_publicacion=?, category_id=?, rack_id=?, imagen=?, notas=?, observacion=?, estado=? WHERE id=?");
             $stmt->execute([$titulo, $author_id, $isbn, $signatura, $isbn_editorial, $publisher_id, $lugar_editorial, $fecha_publicacion, $category_id, $rack_id, $imagen, $notas, $observacion, $estado, $id]);
             
+            // Registrar evento en el historial de auditoría
+            try {
+                $stmt_log = $pdo->prepare("
+                    INSERT INTO transactions (book_id, book_titulo, book_isbn, librarian_id, librarian_nombre, accion, fecha_hora)
+                    VALUES (?, ?, ?, ?, ?, 'Edicion Libro', NOW())
+                ");
+                $stmt_log->execute([
+                    $id,
+                    $titulo,
+                    $isbn,
+                    $_SESSION['user_id'] ?? null,
+                    $_SESSION['user_name'] ?? 'Personal'
+                ]);
+            } catch (\Exception $e_log) {}
+
             $pdo->commit();
             $_SESSION['success_msg'] = "Libro actualizado exitosamente.";
             header('Location: books.php');

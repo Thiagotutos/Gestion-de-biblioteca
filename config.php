@@ -96,6 +96,36 @@ try {
 } catch (\Exception $e3) {}
 
 // -----------------------------------------------------------------------------
+// Verificación suave de book_titulo, book_isbn, dias_prestamo y nulabilidad de book_id
+// -----------------------------------------------------------------------------
+try {
+    $pdo->query("SELECT book_titulo, book_isbn, dias_prestamo FROM transactions LIMIT 1");
+} catch (\Exception $e) {
+    try {
+        $pdo->exec("ALTER TABLE transactions ADD COLUMN book_titulo VARCHAR(255) NULL AFTER book_id");
+    } catch (\Exception $e2) {}
+    try {
+        $pdo->exec("ALTER TABLE transactions ADD COLUMN book_isbn VARCHAR(50) NULL AFTER book_titulo");
+    } catch (\Exception $e2) {}
+    try {
+        $pdo->exec("ALTER TABLE transactions ADD COLUMN dias_prestamo INT DEFAULT 7 AFTER fecha_devolucion_esperada");
+    } catch (\Exception $e2) {}
+    try {
+        $pdo->exec("UPDATE transactions t JOIN books b ON t.book_id = b.id SET t.book_titulo = b.titulo, t.book_isbn = b.isbn WHERE t.book_titulo IS NULL");
+    } catch (\Exception $e2) {}
+}
+
+try {
+    // Permitir book_id NULL para auditoría de libros eliminados o bajas
+    $pdo->exec("ALTER TABLE transactions MODIFY COLUMN book_id INT NULL");
+} catch (\Exception $e4) {}
+
+try {
+    // Permitir registrar acciones ampliadas de auditoría (Alta Libro, Edicion Libro, Baja Libro, etc.)
+    $pdo->exec("ALTER TABLE transactions MODIFY COLUMN accion VARCHAR(50) NOT NULL");
+} catch (\Exception $e5) {}
+
+// -----------------------------------------------------------------------------
 // Verificación suave de plain_password en users
 // -----------------------------------------------------------------------------
 try {

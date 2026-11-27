@@ -183,6 +183,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $observacion, 
                     $estado
                 ]);
+                $new_book_id = (int)$pdo->lastInsertId();
+
+                // Registrar evento en el historial de auditoría
+                try {
+                    $stmt_log = $pdo->prepare("
+                        INSERT INTO transactions (book_id, book_titulo, book_isbn, librarian_id, librarian_nombre, accion, fecha_hora)
+                        VALUES (?, ?, ?, ?, ?, 'Alta Libro', NOW())
+                    ");
+                    $stmt_log->execute([
+                        $new_book_id,
+                        $titulo,
+                        $current_isbn,
+                        $_SESSION['user_id'] ?? null,
+                        $_SESSION['user_name'] ?? 'Personal'
+                    ]);
+                } catch (\Exception $e_log) {}
             }
 
             $pdo->commit();

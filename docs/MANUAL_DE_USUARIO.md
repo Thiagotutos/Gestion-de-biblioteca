@@ -155,16 +155,19 @@ El módulo de préstamos está optimizado para atención rápida en mostrador:
 1. En el menú lateral, seleccione **"Préstamos Biblioteca"** (o haga clic en "Crear Préstamo" desde el Dashboard).
 2. **Datos del Lector:**
    * **Nombre y Apellido:** Nombre del alumno o docente solicitante.
+   * **Verificación de Préstamos Activos:** El sistema comprueba al instante si el lector ya tiene un libro prestado pendiente de devolución. Si adeuda un ejemplar, el sistema no le permite retirar otro hasta que devuelva el anterior.
    * **DNI / Documento:** Identificación para control de legajo.
    * **Turno:** Seleccione **Mañana** o **Tarde**.
    * **Curso / División:** Ejemplo: *4to 1ra*, *6to Informática*.
-   * **Docente o Adulto Responsable:** Nombre del profesor a cargo del curso o tutor.
-3. **Selección del Libro:**
-   * En el selector inteligente de libros, empiece a escribir el título o número de inventario.
+   * **Docente o Adulto Responsable:** Nombre del profesor a cargo del curso o tutor (obligatorio si retira 2 o más ejemplares).
+3. **Plazo de Devolución:**  
+   * Por defecto, el plazo es de **7 días corridos (1 semana)**.
+   * Dispone de botones rápidos para cambiar el plazo a **1 día (Express / lectura en el día)**, **2 días**, **7 días** o **14 días**, además de un campo numérico para ingresar cualquier cantidad de días deseada.
+4. **Selección del Libro:**
+   * En el selector inteligente de libros, empiece a escribir el título, autor, signatura o número de inventario.
    * Solo aparecerán libros con estado **Disponible**.
    * Puede agregar uno o varios libros al préstamo simultáneamente.
-4. **Plazo de Devolución:** El sistema calcula automáticamente la fecha de vencimiento a **7 días corridos** (1 semana).
-5. Presione **"Confirmar Préstamo"**. El libro pasará de inmediato al estado **Prestado**.
+5. Presione **"Registrar Préstamo"**. El libro pasará de inmediato al estado **Prestado**.
 
 > [!WARNING]
 > **Regla de Control para Múltiples Copias:**  
@@ -172,12 +175,21 @@ El módulo de préstamos está optimizado para atención rápida en mostrador:
 
 ---
 
-### 4.7 Circulación: Registro de Devoluciones
-Cuando el lector reintegra el ejemplar a la biblioteca:
-1. Ingrese a **"Préstamos Biblioteca"**.
-2. En la tabla inferior de préstamos activos, localice la fila del préstamo (puede filtrar por lector, libro o fecha).
-3. Presione el botón verde **"Devolver"**.
-4. El sistema asentará la fecha y hora exacta de retorno, liberará el libro y su estado volverá a figurar automáticamente como **Disponible** en el catálogo general.
+### 4.7 Renovaciones y Devoluciones de Préstamos
+* **Para Renovar un Préstamo:** En la tabla de préstamos activos, presione el botón **"Renovar (+Nd)"**. El sistema abrirá un diálogo que sugiere por defecto renovar por la misma cantidad de días del préstamo original (ej: 1, 2 o 7 días), permitiendo al bibliotecario ajustar los días de prórroga según la necesidad del alumno.
+* **Para Devolver un Libro:** Cuando el lector reintegra el ejemplar, localice la fila y presione el botón verde **"Devolver"**. El sistema asentará la fecha y hora de retorno y restituirá el libro automáticamente a estado **Disponible**.
+
+---
+
+### 4.8 Registro de Auditoría y Movimientos (Buscador y Trazabilidad)
+En la pestaña **"Logs / Historial de Movimientos"**, el personal puede auditar todo lo ocurrido en la biblioteca:
+* **Buscador Universal en Tiempo Real:** Permite escribir cualquier término (título de libro, autor, Nº de inventario, nombre de alumno, DNI, curso o bibliotecario) para filtrar al instante cientos de movimientos.
+* **Filtros por Tipo de Acción:**
+  * 🔵 **Préstamos:** Registro de cada libro prestado con su fecha límite y bibliotecario responsable.
+  * 🟢 **Devoluciones:** Registro con fecha y hora exacta de reintegro.
+  * ❇️ **Libros Agregados (`Alta Libro`):** Cada nuevo ejemplar incorporado al catálogo desde el formulario de alta.
+  * 🟠 **Libros Editados (`Edicion Libro`):** Modificaciones efectuadas en la ficha bibliográfica.
+  * 🔴 **Libros Eliminados (`Baja Libro`):** Historial permanente de libros dados de baja (incluso si el ejemplar ya no existe en el catálogo, su historial y motivo quedan preservados para auditoría escolar).
 
 ---
 

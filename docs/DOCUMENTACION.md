@@ -136,27 +136,42 @@ php -S localhost:8000 -t "c:\xampp\htdocs\x\Gestion-de-biblioteca-main\Gestion-d
 > [!TIP]
 > **Espacio reservado para captura de pantalla de la interfaz:**
 > ![Módulo de Préstamos y Devoluciones](docs/img/captura_prestamos_libros.png)
-> *(Captura recomendada: vista de `pages/issue_books.php` con el selector reactivo de libros y la tabla de préstamos activos con turnos, cursos y botones de devolución).*
+> *(Captura recomendada: vista de `pages/issue_books.php` con el selector reactivo de libros, el selector de días de préstamo y la tabla de préstamos activos con turnos, cursos y botones de renovación/devolución).*
 
 #### Para prestar un libro:
 1. Accede a [`pages/issue_books.php`](file:///c:/xampp/htdocs/x/Gestion-de-biblioteca-main/Gestion-de-biblioteca-main/pages/issue_books.php).
 2. En la sección **"Registrar Préstamo"**:
-   - **Libro Disponible**: Busca por título, autor o número de inventario. Solo se listan libros con estado `Disponible`.
+   - **Buscar y Agregar Libro**: Busca por título, autor, materia o número de inventario. Solo se listan libros con estado `Disponible`.
    - **Alumno/a (Lector)**: Nombre y apellido del estudiante o solicitante.
-   - **Turno**: Selecciona entre `Mañana`, `Tarde`.
+   - **Validación de Préstamos Activos**: El sistema verifica automáticamente si el lector ya posee un préstamo activo pendiente de devolución. De tenerlo, bloquea la operación informando qué libro adeuda, garantizando que deba devolverlo antes de retirar otro.
+   - **Turno**: Selecciona entre `Mañana` o `Tarde`.
    - **Curso**: Ingresa el curso del alumno (ej. *3ro A*, *1º 2da*).
    - **Documento / DNI (opcional)**: Documento numérico del solicitante.
-3. Presiona **"Registrar Préstamo"**. El sistema establecerá automáticamente un plazo límite de **1 semana (7 días)** en `fecha_devolucion_esperada`, cambiará el estado del libro a `Prestado` y persistirá la transacción con auditoría completa.
+   - **Docente / Responsable**: Obligatorio si se retiran 2 o más ejemplares en el mismo acto.
+   - **Plazo de Préstamo (Días)**: Configurable mediante selector numérico o botones rápidos (`1 día`, `2 días`, `7 días (1 semana - Defecto)`, `14 días`).
+3. Presiona **"Registrar Préstamo"**. El sistema calculará la `fecha_devolucion_esperada` según los días elegidos, cambiará el estado del libro a `Prestado` y persistirá la transacción con auditoría completa.
 
 #### Para renovar un préstamo:
-1. En la tabla de **Libros Actualmente Prestados**, visualiza la columna **Vencimiento / Límite** (muestra la fecha límite y el estado: en término, vence hoy o vencido).
-2. Haz clic en el botón azul **"↻ Renovar (+7d)"**.
-3. El sistema extenderá la fecha límite de devolución por 7 días adicionales y mostrará la notificación con la nueva fecha de vencimiento.
+1. En la tabla de **Libros Actualmente Prestados**, visualiza la columna **Vencimiento / Límite** (muestra la fecha límite, los días asignados y el estado: en término, vence hoy o vencido).
+2. Haz clic en el botón azul **"Renovar (+Nd)"**.
+3. El sistema abrirá un diálogo interactivo sugiriendo renovar por la misma cantidad de días originales (o permitiendo indicar un número distinto, ej. 1, 2, 7 o 14 días adicionales).
+4. Al confirmar, se extiende la fecha límite y se actualiza el registro en auditoría.
 
 #### Para registrar la devolución:
 1. En [`pages/issue_books.php`](file:///c:/xampp/htdocs/x/Gestion-de-biblioteca-main/Gestion-de-biblioteca-main/pages/issue_books.php), localiza el ejemplar en la tabla de **Libros Actualmente Prestados**.
-2. Haz clic en el botón verde **"✓ Devolver"**.
+2. Haz clic en el botón verde **"Devolver"**.
 3. El sistema registrará la acción de devolución con su `fecha_devolucion_real = NOW()` y restituirá el libro a estado `Disponible`.
+
+#### Para consultar el Registro de Auditoría y Movimientos:
+1. Haz clic en la pestaña **"Logs / Historial de Movimientos"**.
+2. Utiliza el **Buscador en Tiempo Real** para filtrar al instante por título del libro, Nº de inventario, autor, lector, curso o bibliotecario.
+3. Utiliza los **Filtros Rápidos por Acción**:
+   - `Todos`
+   - `Préstamos`
+   - `Devoluciones`
+   - `Libros Agregados` (`Alta Libro`: altas desde catalogación)
+   - `Libros Editados` (`Edicion Libro`: modificaciones en ficha)
+   - `Libros Eliminados` (`Baja Libro`: retiros del catálogo con preservación histórica)
 
 ### Guía 2.3: ¿Cómo ejecutar la migración masiva de catálogos (Aguapay / ISO 2709)?
 1. Asegúrate de que el archivo ISO 2709 exportado desde Aguapay se encuentre en [`scripts_y_herramientas/scripts_migracion/aguapay.iso`](file:///c:/xampp/htdocs/x/Gestion-de-biblioteca-main/Gestion-de-biblioteca-main/scripts_y_herramientas/scripts_migracion/aguapay.iso).

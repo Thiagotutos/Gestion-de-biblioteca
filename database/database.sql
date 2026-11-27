@@ -123,7 +123,9 @@ CREATE TABLE `books` (
 DROP TABLE IF EXISTS `transactions`;
 CREATE TABLE `transactions` (
   `id` int NOT NULL AUTO_INCREMENT,
-  `book_id` int NOT NULL,
+  `book_id` int DEFAULT NULL,
+  `book_titulo` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `book_isbn` varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `user_id` int DEFAULT NULL,
   `lector_nombre` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `lector_documento` varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -132,15 +134,16 @@ CREATE TABLE `transactions` (
   `responsable` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `librarian_id` int DEFAULT NULL,
   `librarian_nombre` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `accion` enum('Prestamo','Devolucion','Ingreso') COLLATE utf8mb4_unicode_ci NOT NULL,
+  `accion` varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
   `fecha_hora` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `fecha_devolucion_esperada` date DEFAULT NULL,
+  `dias_prestamo` int DEFAULT 7,
   `fecha_devolucion_real` datetime DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `book_id` (`book_id`),
   KEY `user_id` (`user_id`),
   KEY `librarian_id` (`librarian_id`),
-  CONSTRAINT `transactions_ibfk_1` FOREIGN KEY (`book_id`) REFERENCES `books` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `transactions_ibfk_1` FOREIGN KEY (`book_id`) REFERENCES `books` (`id`) ON DELETE SET NULL,
   CONSTRAINT `transactions_ibfk_2` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
   CONSTRAINT `transactions_ibfk_3` FOREIGN KEY (`librarian_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
